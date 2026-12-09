@@ -39,7 +39,8 @@ function linuxNativeModuleRequirements(arch: LinuxArch): LinuxNativeModuleRequir
     },
     {
       moduleName: 'node-pty',
-      pathSuffix: 'node_modules/node-pty/build/Release/pty.node',
+      // node-pty 1.2 ships Linux prebuilds, so installing compiles nothing.
+      pathSuffix: `node_modules/node-pty/prebuilds/linux-${arch}/pty.node`,
     },
     {
       moduleName: '@parcel/watcher',

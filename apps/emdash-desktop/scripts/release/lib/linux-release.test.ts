@@ -51,31 +51,38 @@ describe('objdumpMatchesArch', () => {
 describe('selectLinuxNativeModules', () => {
   const common = [
     '/payload/resources/app.asar.unpacked/node_modules/better-sqlite3/build/Release/better_sqlite3.node',
-    '/payload/resources/app.asar.unpacked/node_modules/node-pty/build/Release/pty.node',
   ];
+  const ptyPrebuild = (target: string) =>
+    `/payload/resources/app.asar.unpacked/node_modules/node-pty/prebuilds/${target}/pty.node`;
 
   it('selects runtime-active x64 modules and ignores dormant foreign prebuilds', () => {
     const activeWatcher =
       '/payload/resources/app.asar.unpacked/node_modules/@parcel/watcher-linux-x64-glibc/watcher.node';
+    const activePty = ptyPrebuild('linux-x64');
     const selection = selectLinuxNativeModules(
       [
         ...common,
+        activePty,
         activeWatcher,
-        '/payload/resources/app.asar.unpacked/node_modules/node-pty/prebuilds/darwin-arm64/pty.node',
-        '/payload/resources/app.asar.unpacked/node_modules/node-pty/prebuilds/win32-x64/pty.node',
+        ptyPrebuild('darwin-arm64'),
+        ptyPrebuild('linux-arm64'),
+        ptyPrebuild('win32-x64'),
         '/payload/resources/app.asar.unpacked/node_modules/@parcel/watcher-linux-arm64-glibc/watcher.node',
       ],
       'x64'
     );
 
-    expect(selection.selected).toEqual([...common, activeWatcher]);
+    expect(selection.selected).toEqual([...common, activePty, activeWatcher]);
     expect(selection.missing).toEqual([]);
     expect(selection.duplicates).toEqual([]);
   });
 
   it('reports missing and duplicate active modules', () => {
     const duplicate = common[0].replace('/payload/', '/other-payload/');
-    const selection = selectLinuxNativeModules([...common, duplicate], 'arm64');
+    const selection = selectLinuxNativeModules(
+      [...common, duplicate, ptyPrebuild('linux-arm64')],
+      'arm64'
+    );
 
     expect(selection.missing.map(({ moduleName }) => moduleName)).toEqual(['@parcel/watcher']);
     expect(selection.duplicates).toHaveLength(1);
