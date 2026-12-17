@@ -1,6 +1,8 @@
 import { openFixture } from '@tooling/utils/db';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ScheduledDeletionEvent } from '@core/features/tasks/api';
+import { workspaceRegistryTable as workspaces } from '@core/features/workspaces/api/node/registry';
 import type { DeleteTaskOptions } from '@core/primitives/tasks/api/tasks';
 import { tasks } from '@core/services/app-db/node/schema';
 import { restoreTask } from './restoreTask';
@@ -29,7 +31,12 @@ describe('scheduled task deletion', () => {
 
   async function insertTask(
     id: string,
-    values: { projectId?: string; archived?: boolean; pendingDeleteAt?: number | null } = {}
+    values: {
+      projectId?: string;
+      archived?: boolean;
+      pendingDeleteAt?: number | null;
+      workspaceId?: string;
+    } = {}
   ) {
     await fixture.db.insert(tasks).values({
       id,
@@ -38,6 +45,7 @@ describe('scheduled task deletion', () => {
       status: 'in_progress',
       archivedAt: values.archived ? '2026-11-02 10:00:00' : null,
       pendingDeleteAt: values.pendingDeleteAt ?? null,
+      workspaceId: values.workspaceId,
     });
   }
 
@@ -50,17 +58,20 @@ describe('scheduled task deletion', () => {
   }
 
   function sweep(attachedProjects = new Set(['project-1'])) {
-    const deleteTask = vi.fn<(p: string, t: string, o: DeleteTaskOptions) => Promise<void>>(
-      async () => undefined
+    const deleteTasks = vi.fn(
+      async (_projectId: string, _taskIds: string[], _options: DeleteTaskOptions) => ({
+        worktreeErrors: [],
+        removedWorktreeTaskIds: [],
+      })
     );
     const run = sweepPendingTaskDeletions({
       db: fixture.db,
       now: () => NOW,
       isProjectAttached: (projectId) => attachedProjects.has(projectId),
-      deleteTask,
+      deleteTasks,
       deleteBranch: async () => true,
     });
-    return { deleteTask, run };
+    return { deleteTasks, run };
   }
 
   it('records the deadline and restore clears it', async () => {
@@ -84,12 +95,12 @@ describe('scheduled task deletion', () => {
     await insertTask('plain-archived', { archived: true });
     await insertTask('active');
 
-    const { deleteTask, run } = sweep();
+    const { deleteTasks, run } = sweep();
     const result = await run;
 
     expect(result.deleted.sort()).toEqual(['due', 'exactly-due']);
-    expect(deleteTask).toHaveBeenCalledTimes(2);
-    expect(deleteTask).toHaveBeenCalledWith('project-1', 'due', {
+    expect(deleteTasks).toHaveBeenCalledTimes(2);
+    expect(deleteTasks).toHaveBeenCalledWith('project-1', ['due'], {
       deleteWorktree: true,
       deleteBranch: true,
       deleteConversations: true,
@@ -102,10 +113,10 @@ describe('scheduled task deletion', () => {
       archived: true,
       pendingDeleteAt: NOW - 1,
     });
-    const { deleteTask, run } = sweep();
+    const { deleteTasks, run } = sweep();
     const result = await run;
     expect(result.deferred).toEqual(['offline']);
-    expect(deleteTask).not.toHaveBeenCalled();
+    expect(deleteTasks).not.toHaveBeenCalled();
   });
 
   it('reports failures and keeps going', async () => {
@@ -116,8 +127,9 @@ describe('scheduled task deletion', () => {
       db: fixture.db,
       now: () => NOW,
       isProjectAttached: () => true,
-      deleteTask: async (_projectId, taskId) => {
-        if (taskId === 'a') throw new Error('worktree locked');
+      deleteTasks: async (_projectId, [taskId]) => {
+        if (taskId === 'a') throw new Error('database locked');
+        return { worktreeErrors: [], removedWorktreeTaskIds: [] };
       },
       deleteBranch: async () => false,
       onTaskError,
@@ -125,5 +137,42 @@ describe('scheduled task deletion', () => {
     expect(result.failed).toEqual(['a']);
     expect(result.deleted).toEqual(['b']);
     expect(onTaskError).toHaveBeenCalledWith('a', expect.any(Error));
+  });
+
+  it('reports the removed worktree, or why it stayed, for each deleted task', async () => {
+    await fixture.db.insert(workspaces).values([
+      { id: 'ws-removed', type: 'local', path: '/worktrees/removed' },
+      { id: 'ws-kept', type: 'local', path: '/worktrees/kept' },
+    ]);
+    const due = { archived: true, pendingDeleteAt: NOW - 1 };
+    await insertTask('removed', { ...due, workspaceId: 'ws-removed' });
+    await insertTask('kept', { ...due, workspaceId: 'ws-kept' });
+    const events: ScheduledDeletionEvent[] = [];
+
+    const result = await sweepPendingTaskDeletions({
+      db: fixture.db,
+      now: () => NOW,
+      isProjectAttached: () => true,
+      deleteTasks: async (_projectId, [taskId]) =>
+        taskId === 'removed'
+          ? { worktreeErrors: [], removedWorktreeTaskIds: ['removed'] }
+          : { worktreeErrors: ['worktree locked'], removedWorktreeTaskIds: [] },
+      deleteBranch: async () => false,
+      onTaskDeleted: (event) => events.push(event),
+    });
+
+    expect(result.failed).toEqual([]);
+    expect(result.deleted.sort()).toEqual(['kept', 'removed']);
+    expect(events.find((event) => event.taskId === 'removed')).toEqual({
+      type: 'scheduled-deletion-completed',
+      taskId: 'removed',
+      taskName: 'removed',
+      worktreeError: null,
+      removedWorktree: { path: '/worktrees/removed', sshConnectionId: undefined },
+    });
+    expect(events.find((event) => event.taskId === 'kept')).toMatchObject({
+      worktreeError: 'worktree locked',
+      removedWorktree: null,
+    });
   });
 });

@@ -1,7 +1,7 @@
 import { err, ok } from '@emdash/shared';
 import { deferred } from '@emdash/shared/testing';
 import { toast } from '@emdash/ui/react/primitives';
-import { LiveJobFailedError } from '@emdash/wire/live';
+import { createEventStreamHost, LiveJobFailedError } from '@emdash/wire/live';
 import { cell } from '@emdash/wire/state';
 import { expose } from '@emdash/wire/state';
 import { createTestWire } from '@emdash/wire/testing';
@@ -207,6 +207,7 @@ function createTaskWire() {
     deleteTask: vi.fn(),
     deleteTasks: (input: { projectId: string; taskIds: string[]; options?: unknown }) =>
       mocks.deleteTasks(input),
+    events: createEventStreamHost(tasksWireContract.events),
     teardownTask: mocks.teardownTask,
     generateTaskName: vi.fn(async () => 'Task'),
     taskList: taskListProvider,

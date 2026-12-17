@@ -93,6 +93,7 @@ import { TaskService } from '@core/features/tasks/api/node/task-service';
 import type { TaskSessionCleanup } from '@core/features/tasks/api/node/task-session-cleanup';
 import { TaskSessionLaunchContextResolver } from '@core/features/tasks/api/node/task-session-launch-context';
 import { TaskSessionManager } from '@core/features/tasks/api/node/task-session-manager';
+import { taskEvents } from '@core/features/tasks/node/event-host';
 import { sweepPendingTaskDeletions } from '@core/features/tasks/node/operations/sweepPendingTaskDeletions';
 import { installAutomationTelemetry } from '@core/features/telemetry/node/automation-telemetry';
 import { installTaskTelemetry } from '@core/features/telemetry/node/task-telemetry';
@@ -940,9 +941,18 @@ export async function bootServices(
         db,
         now: () => Date.now(),
         isProjectAttached: (projectId) => projectManager.requireAttached(projectId).success,
-        deleteTask: (projectId, taskId, options) =>
-          taskService.deleteTask(projectId, taskId, options),
+        deleteTasks: (projectId, taskIds, options) =>
+          taskService.deleteTasks(projectId, taskIds, options),
         deleteBranch: async () => (await appSettingsService.get('tasks')).deleteBranchByDefault,
+        onTaskDeleted: (event) => {
+          if (event.worktreeError !== null) {
+            log.warn('pending task deletion left its worktree behind', {
+              taskId: event.taskId,
+              error: event.worktreeError,
+            });
+          }
+          taskEvents.emit(undefined, event);
+        },
         onTaskError: (taskId, error) => {
           log.warn('pending task deletion failed', { taskId, error: String(error) });
         },

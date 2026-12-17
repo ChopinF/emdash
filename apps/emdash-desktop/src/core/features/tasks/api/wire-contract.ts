@@ -1,6 +1,7 @@
 import type { Result } from '@emdash/shared';
 import {
   defineContract,
+  eventStream,
   fallible,
   liveModel,
   liveState,
@@ -33,6 +34,19 @@ export const deleteTaskInputSchema = z.object({
 
 const taskIdInputSchema = z.object({
   taskId: z.string(),
+});
+
+/** A scheduled (mainmod `d d`) delete ran in main, so no renderer call is waiting for its outcome. */
+export const scheduledDeletionEventSchema = z.object({
+  type: z.literal('scheduled-deletion-completed'),
+  taskId: z.string(),
+  taskName: z.string(),
+  /** Why the worktree stayed on the host, when only that failed. */
+  worktreeError: z.string().nullable(),
+  /** The worktree this deletion removed from disk. */
+  removedWorktree: z
+    .object({ path: z.string(), sshConnectionId: z.string().optional() })
+    .nullable(),
 });
 
 export const tasksDomain = 'tasks' as const;
@@ -72,6 +86,7 @@ export const tasksWireContract = defineContract({
     }),
     callTimeoutMs: 0,
   }),
+  events: eventStream({ key: z.void(), event: scheduledDeletionEventSchema }),
   teardownTask: procedure({
     input: z.object({ projectId: z.string(), taskId: z.string() }),
     output: z.custom<Result<void, { type: string; message: string; timeout?: number }>>(),
@@ -143,5 +158,6 @@ export const tasksWireContract = defineContract({
   }),
 });
 
+export type ScheduledDeletionEvent = z.infer<typeof scheduledDeletionEventSchema>;
 export type DeleteTaskInput = z.infer<typeof deleteTaskInputSchema>;
 export type TasksWireContract = typeof tasksWireContract;

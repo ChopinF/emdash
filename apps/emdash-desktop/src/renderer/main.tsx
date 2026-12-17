@@ -14,6 +14,7 @@ import { monacoBootstrap } from '@core/features/editor/browser/monaco/monaco-boo
 import { getProjectManagerStore } from '@core/features/projects/api/browser/stores/project-selectors';
 import { prefetchAppSettingsKey } from '@core/features/settings/api/browser/use-app-settings-key';
 import { initSoundPlayer, soundPlayer } from '@core/features/settings/browser/sound-player';
+import { wireScheduledDeletionEvents } from '@core/features/tasks/api/browser/scheduled-deletion-events';
 import { getSidebarStore } from '@core/features/workbench/contributions/browser/app-stores';
 import { workbenchSidebarMemento } from '@core/features/workbench/contributions/mementos';
 import { appStoreContributions } from '@core/manifests/browser/app-scoped-stores';
@@ -22,13 +23,13 @@ import { viewCatalog } from '@core/manifests/browser/view-catalog';
 import { mementoCatalog } from '@core/manifests/shared/memento-catalog';
 import { installRendererRootLogger, log } from '@core/primitives/logging/browser/logger';
 import { getMementosWireClient } from '@core/primitives/mementos/api/client';
-import { configureMementos, initMementos } from '@core/primitives/mementos/browser';
 import '@fontsource-variable/inter/index.css';
 import '@emdash/ui/style.css';
 import '@emdash/chat-ui/style.css';
 import './index.css';
 import 'devicon/devicon.min.css';
 import 'katex/dist/katex.min.css';
+import { configureMementos, initMementos } from '@core/primitives/mementos/browser';
 import { MementoClientProvider, SubjectProvider } from '@core/primitives/mementos/react';
 import {
   workbenchHistoryMemento,
@@ -98,6 +99,7 @@ async function bootstrap() {
     pinTopMode,
   });
   wireExternalLinkRequests();
+  wireScheduledDeletionEvents();
 
   // Builds and activates all app-scoped stores (projects, machines, sidebar,
   // updates) before React mounts.

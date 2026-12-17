@@ -15,6 +15,7 @@ import type { AppDb } from '@core/services/app-db/node/db';
 import { appDbPokes, matchProject } from '@core/services/app-db/node/pokes';
 import { tasks } from '@core/services/app-db/node/schema';
 import { createTaskOperations } from './controller';
+import { taskEvents } from './event-host';
 import type { TaskListOperations } from './task-list-service';
 
 type ContractDefinitionsOf<TContract> = TContract extends Contract<infer Defs> ? Defs : never;
@@ -168,6 +169,7 @@ export function createTasksWireController(options: {
         taskOperations.deleteTask(projectId, taskId, options),
       deleteTasks: ({ projectId, taskIds, options }) =>
         taskOperations.deleteTasks(projectId, taskIds, options),
+      events: taskEvents,
       teardownTask: ({ projectId, taskId }) => taskOperations.teardownTask(projectId, taskId),
       generateTaskName: (input) => taskOperations.generateTaskName(input),
       taskList: taskListProvider,
