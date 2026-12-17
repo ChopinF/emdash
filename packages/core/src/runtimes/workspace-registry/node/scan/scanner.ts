@@ -37,6 +37,8 @@ export type ScanLanding = {
   /** False when the id or path got claimed while the scan observed. */
   adoption(record: DurableWorkspaceRecord): Promise<boolean>;
   refreshConfig(id: string, path: string): Promise<void>;
+  /** Coalesces snapshot publishes produced by a repository scan into one flush at scan end. */
+  withPublishBatch?<T>(fn: () => Promise<T>): Promise<T>;
 };
 
 /** The observation seam: tests inject gated fakes; production uses observe-git. */
@@ -121,6 +123,10 @@ export class RegistryScanner {
       }
       if (request.mode === 'refs') {
         await this.scanRefsOnly(record);
+        return;
+      }
+      if (request.mode === 'content') {
+        await this.scanContentOnly(record);
         return;
       }
       await this.scanRecordPass(record);
@@ -221,7 +227,15 @@ export class RegistryScanner {
    * Reconciles one present repository and its worktrees with the disk. Returns the ids
    * of every worktree record it settled (so the host scan skips them).
    */
-  private async scanRepository(
+  private scanRepository(
+    repository: DurableWorkspaceRecord,
+    records: DurableWorkspaceRecord[]
+  ): Promise<Set<string>> {
+    const run = () => this.scanRepositoryBody(repository, records);
+    return this.landing.withPublishBatch ? this.landing.withPublishBatch(run) : run();
+  }
+
+  private async scanRepositoryBody(
     repository: DurableWorkspaceRecord,
     records: DurableWorkspaceRecord[]
   ): Promise<Set<string>> {
@@ -367,6 +381,32 @@ export class RegistryScanner {
       return;
     }
     const git = await this.observe.refs(record.path, record.git);
+    await this.landing.refreshConfig(record.id, record.path);
+    await this.landing.observation(record.id, { observedStatus: 'present', git }, now);
+  }
+
+  /**
+   * The working-tree path: one record's full observation without reconciling its
+   * repository, so siblings are not re-observed. A record whose directory is gone takes
+   * the reconcile pass, which owns relink-by-admin-name and vanish handling.
+   */
+  private async scanContentOnly(record: DurableWorkspaceRecord): Promise<void> {
+    if (!(await isDirectory(record.path))) {
+      await this.scanRecordPass(record);
+      return;
+    }
+    if (record.kind === 'directory') {
+      await this.scanStandalone(record);
+      return;
+    }
+    const now = this.clock.now();
+    // Locked/prunable come from the worktree listing; carry them forward like the refs
+    // path does. The next repository reconcile refreshes them.
+    const git = await this.observe.full(
+      record.path,
+      { locked: record.git?.locked ?? false, prunable: record.git?.prunable ?? false },
+      { untrackedCache: this.untrackedCacheFor(record.id) }
+    );
     await this.landing.refreshConfig(record.id, record.path);
     await this.landing.observation(record.id, { observedStatus: 'present', git }, now);
   }

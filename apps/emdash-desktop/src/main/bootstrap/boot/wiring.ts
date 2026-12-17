@@ -9,6 +9,7 @@ import {
 } from '@main/core/dependencies/dependency-managers';
 import { getTerminalColorEnv } from '@main/core/terminal-shell/color-env';
 import { withCompensation } from '@main/core/utils/compensation';
+import { getGitExecutable } from '@main/core/utils/exec';
 import { legacyPortOperations } from '@main/db/legacy-port/controller';
 import type { DesktopRuntimes } from '@main/gateway/desktop-runtimes';
 import { setBrowserCorsRelaxationSettings } from '@main/host/browser/browser-profile-session';
@@ -19,6 +20,7 @@ import { writeRendererLogEntry } from '@main/host/file-logger';
 import { setMainmodSettings } from '@main/host/mainmod-menu-guard';
 import { setTrayVisible } from '@main/host/tray';
 import { updateOperations } from '@main/host/updates/controller-operations';
+import { waitlistOperations } from '@main/host/waitlist/controller-operations';
 import { applyNativeTheme } from '@main/host/window';
 import { log } from '@main/lib/logger';
 import { telemetryService } from '@main/lib/telemetry';
@@ -67,6 +69,7 @@ export function createDesktopWireOptions(
     },
     gitlabRepositories: services.gitlabRepositories,
     gitCredentials: services.gitCredentials,
+    getGitExecutable,
     hostAvailability: runtimes.hostAvailability,
     hostOperations: {
       openExternal: ({ url }) => appOperations.openExternal(url),
@@ -112,6 +115,7 @@ export function createDesktopWireOptions(
     promptLibrary: services.promptLibrary,
     projects: services.projects,
     projectSettings: services.projectSettings,
+    pullRequestsRegistration: services.pullRequestsRegistration,
     providerSettings: services.providerSettings,
     reconcileSweep: services.reconcileSweep,
     search: services.search,
@@ -135,6 +139,7 @@ export function createDesktopWireOptions(
     },
     updateOperations,
     usage: services.usage,
+    waitlistOperations,
     workspaceIdentity: database.workspaceIdentity,
     workspacePlacement: services.workspacePlacement,
     workspaces: {

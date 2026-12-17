@@ -1,4 +1,6 @@
-import { and, isNotNull, isNull, lte } from 'drizzle-orm';
+import { and, eq, isNotNull, isNull, lte } from 'drizzle-orm';
+import type { ScheduledDeletionEvent } from '@core/features/tasks/api';
+import { workspaceRegistryTable as workspaces } from '@core/features/workspaces/api/node/registry';
 import type { DeleteTaskOptions } from '@core/primitives/tasks/api/tasks';
 import type { AppDb } from '@core/services/app-db/node/db';
 import { tasks } from '@core/services/app-db/node/schema';
@@ -8,12 +10,14 @@ export type PendingTaskDeletionSweepDependencies = {
   readonly now: () => number;
   /** Real deletion needs the project's host (worktree removal is fail-fast). */
   readonly isProjectAttached: (projectId: string) => boolean;
-  readonly deleteTask: (
+  readonly deleteTasks: (
     projectId: string,
-    taskId: string,
+    taskIds: string[],
     options: DeleteTaskOptions
-  ) => Promise<void>;
+  ) => Promise<{ worktreeErrors: string[]; removedWorktreeTaskIds: string[] }>;
   readonly deleteBranch: () => Promise<boolean>;
+  /** The task is gone; its worktree may have stayed behind. */
+  readonly onTaskDeleted?: (event: ScheduledDeletionEvent) => void;
   readonly onTaskError?: (taskId: string, error: unknown) => void;
 };
 
@@ -31,8 +35,15 @@ export async function sweepPendingTaskDeletions(
   deps: PendingTaskDeletionSweepDependencies
 ): Promise<PendingTaskDeletionSweepResult> {
   const due = await deps.db
-    .select({ id: tasks.id, projectId: tasks.projectId })
+    .select({
+      id: tasks.id,
+      name: tasks.name,
+      projectId: tasks.projectId,
+      workspacePath: workspaces.path,
+      sshConnectionId: workspaces.sshConnectionId,
+    })
     .from(tasks)
+    .leftJoin(workspaces, eq(workspaces.id, tasks.workspaceId))
     .where(
       and(
         isNotNull(tasks.pendingDeleteAt),
@@ -52,12 +63,22 @@ export async function sweepPendingTaskDeletions(
       continue;
     }
     try {
-      await deps.deleteTask(task.projectId, task.id, {
-        deleteWorktree: true,
-        deleteBranch,
-        deleteConversations: true,
-      });
+      const { worktreeErrors, removedWorktreeTaskIds } = await deps.deleteTasks(
+        task.projectId,
+        [task.id],
+        { deleteWorktree: true, deleteBranch, deleteConversations: true }
+      );
       result.deleted.push(task.id);
+      deps.onTaskDeleted?.({
+        type: 'scheduled-deletion-completed',
+        taskId: task.id,
+        taskName: task.name,
+        worktreeError: worktreeErrors[0] ?? null,
+        removedWorktree:
+          task.workspacePath && removedWorktreeTaskIds.includes(task.id)
+            ? { path: task.workspacePath, sshConnectionId: task.sshConnectionId ?? undefined }
+            : null,
+      });
     } catch (error) {
       deps.onTaskError?.(task.id, error);
       result.failed.push(task.id);

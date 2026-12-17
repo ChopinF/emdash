@@ -1,6 +1,7 @@
 import type { EmdashConfig } from '@emdash/core/primitives/emdash-config/api';
 import type { Result } from '@emdash/shared';
 import z from 'zod';
+import { normalizeBranchPrefix } from '@core/primitives/tasks/api';
 
 export const defaultBranchSettingSchema = z.union([
   z.string(),
@@ -12,10 +13,16 @@ export type DefaultBranchSetting = z.infer<typeof defaultBranchSettingSchema>;
 export type ShareableProjectSettings = EmdashConfig;
 
 /**
- * Per-project git credential behavior for agent/terminal PTY sessions
- * (spec: github-git-settings §4). Absence means the default,
- * `effective-account`; emdash's own git operations are unaffected by this
- * setting and always authenticate as the effective account.
+ * Per-project git credential behavior (spec: github-git-settings §4). Absence
+ * means the default, `effective-account`.
+ *
+ * - `effective-account`: agent/terminal sessions and emdash's own git
+ *   operations authenticate as the effective account where one resolves.
+ * - `system`: both use the machine's native git credentials.
+ * - `none`: sessions get no credential helpers; emdash's own operations still
+ *   authenticate as the effective account.
+ *
+ * The stored name predates operations following the setting.
  */
 export const agentGitCredentialsSettingSchema = z.enum(['effective-account', 'system', 'none']);
 
@@ -55,6 +62,12 @@ export const storedBaseProjectSettingsSchema = z.object({
   pushRemote: z.string().optional(),
   integrationAccounts: storedIntegrationAccountsSchema.optional(),
   agentGitCredentials: agentGitCredentialsSettingSchema.optional(),
+  /**
+   * Overrides the app-wide branch prefix; an empty string means no prefix.
+   * Normalized on read too, like the app-wide prefix, so a value stored before
+   * write normalization or edited by hand is a valid ref segment.
+   */
+  branchPrefix: z.string().transform(normalizeBranchPrefix).optional(),
   tmux: z.boolean().optional(),
   /** Lazy-migration marker; not a user setting. */
   tmuxDefaultMigrated: z.literal(true).optional(),
