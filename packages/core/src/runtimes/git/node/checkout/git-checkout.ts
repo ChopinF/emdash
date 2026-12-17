@@ -13,6 +13,7 @@ import {
   type CommitFile,
   type CommitOptions,
   type DiffTarget,
+  type MergeBaseRange,
   type DownloadError,
   type DownloadMeta,
   type GitChange,
@@ -25,10 +26,14 @@ import {
   type PushError,
   type PushOptions,
 } from '#runtimes/git/api';
+import { isPlainRemoteName } from '#runtimes/git/api/checkout/schemas';
 import type { CheckoutIdentity } from '#runtimes/git/node/allocation/identity';
 import { blame as readBlame } from '#runtimes/git/node/checkout/ops/blame';
 import { readGitFileContent } from '#runtimes/git/node/checkout/ops/content';
-import { getChangedFiles as readChangedFiles } from '#runtimes/git/node/checkout/ops/diff';
+import {
+  getMergeBase as readMergeBase,
+  getChangedFiles as readChangedFiles,
+} from '#runtimes/git/node/checkout/ops/diff';
 import { readGitBlobDownload } from '#runtimes/git/node/checkout/ops/download';
 import { computeHeadState } from '#runtimes/git/node/checkout/ops/head';
 import {
@@ -37,24 +42,34 @@ import {
   getLog as readLog,
 } from '#runtimes/git/node/checkout/ops/log';
 import { computeStatusState } from '#runtimes/git/node/checkout/ops/status';
+import {
+  UntrackedStatsCache,
+  type UntrackedStatsOptions,
+} from '#runtimes/git/node/checkout/ops/untracked-stats';
 import { pushFailed } from '#runtimes/git/node/exec/errors';
 import type { GitOperationContext } from '#runtimes/git/node/exec/operation-context';
 import { execGitWithProgress } from '#runtimes/git/node/exec/transfer-progress';
 import type { BoundExec } from '#services/exec/api';
-import { checkoutFailures, InvalidCheckoutPathError } from './errors';
+import { assertSafeRevision, checkoutFailures, InvalidCheckoutPathError } from './errors';
+
+/** Paths are file names, not patterns: `[id].tsx` must not also match `i.tsx`. */
+const LITERAL_PATHSPECS = '--literal-pathspecs';
 
 type GitCheckoutOptions = {
   identity: CheckoutIdentity;
   exec: BoundExec;
+  untrackedStats?: UntrackedStatsOptions;
 };
 
 export class GitCheckout {
   readonly identity: CheckoutIdentity;
   private readonly exec: BoundExec;
+  private readonly untrackedStats: UntrackedStatsCache;
 
   constructor(options: GitCheckoutOptions) {
     this.identity = options.identity;
     this.exec = options.exec;
+    this.untrackedStats = new UntrackedStatsCache(options.untrackedStats);
   }
 
   get checkoutRoot(): string {
@@ -66,7 +81,10 @@ export class GitCheckout {
   }
 
   getStatus(): Promise<CheckoutStatusState> {
-    return computeStatusState(this.exec, this.gitDir);
+    return computeStatusState(this.exec, this.gitDir, {
+      checkoutRoot: this.checkoutRoot,
+      stats: this.untrackedStats,
+    });
   }
 
   getHead(): Promise<CheckoutHeadState> {
@@ -78,14 +96,14 @@ export class GitCheckout {
   async stage(paths: string[]): Promise<Result<void, GitCommandError>> {
     if (paths.length === 0) return ok(undefined);
     return this.commandMutation(() =>
-      this.exec.exec(['add', '--', ...this.toRelativePaths(paths)])
+      this.exec.exec([LITERAL_PATHSPECS, 'add', '--', ...this.toRelativePaths(paths)])
     );
   }
 
   async unstage(paths: string[]): Promise<Result<void, GitCommandError>> {
     if (paths.length === 0) return ok(undefined);
     return this.commandMutation(() =>
-      this.exec.exec(['reset', 'HEAD', '--', ...this.toRelativePaths(paths)])
+      this.exec.exec([LITERAL_PATHSPECS, 'reset', 'HEAD', '--', ...this.toRelativePaths(paths)])
     );
   }
 
@@ -115,15 +133,15 @@ export class GitCheckout {
       const indexedPathSet = new Set(indexedPaths);
       const headOnlyPaths = headPaths.filter((filePath) => !indexedPathSet.has(filePath));
       if (indexedPaths.length > 0) {
-        await this.exec.exec(['checkout', '--', ...indexedPaths]);
+        await this.exec.exec([LITERAL_PATHSPECS, 'checkout', '--', ...indexedPaths]);
       }
       if (headOnlyPaths.length > 0) {
-        await this.exec.exec(['checkout', 'HEAD', '--', ...headOnlyPaths]);
+        await this.exec.exec([LITERAL_PATHSPECS, 'checkout', 'HEAD', '--', ...headOnlyPaths]);
       }
       const trackedPathSet = new Set([...indexedPaths, ...headPaths]);
       const untrackedPaths = relativePaths.filter((filePath) => !trackedPathSet.has(filePath));
       if (untrackedPaths.length > 0) {
-        await this.exec.exec(['clean', '-fd', '--', ...untrackedPaths]);
+        await this.exec.exec([LITERAL_PATHSPECS, 'clean', '-fd', '--', ...untrackedPaths]);
       }
     });
   }
@@ -168,7 +186,11 @@ export class GitCheckout {
     options: PushOptions = {},
     context: GitOperationContext = {}
   ): Promise<Result<{ output: string }, PushError>> {
+    if (options.remote) assertSafeRevision(options.remote);
     try {
+      if (options.remote !== undefined && !(await this.isConfiguredRemote(options.remote))) {
+        return err(unknownRemote(options.remote));
+      }
       const args = ['push', '--progress'];
       if (options.force) args.push('--force-with-lease');
       if (options.remote) args.push(options.remote);
@@ -184,7 +206,9 @@ export class GitCheckout {
     remote: string,
     context: GitOperationContext = {}
   ): Promise<Result<{ output: string }, PushError>> {
+    assertSafeRevision(remote);
     try {
+      if (!(await this.isConfiguredRemote(remote))) return err(unknownRemote(remote));
       const { stdout } = await this.exec.exec(['symbolic-ref', 'HEAD']);
       const branchRef = localBranchRefSchema.parse(stdout.trim());
       const { stdout: pushStdout, stderr } = await execGitWithProgress(
@@ -197,6 +221,13 @@ export class GitCheckout {
       if (context.signal?.aborted) throw error;
       return pushFailed(error);
     }
+  }
+
+  /** Push and publish name a remote of this repository, never a URL or a path. */
+  private async isConfiguredRemote(remote: string): Promise<boolean> {
+    if (!isPlainRemoteName(remote)) return false;
+    const { stdout } = await this.exec.exec(['remote']);
+    return stdout.split('\n').some((name) => name.trim() === remote);
   }
 
   async pull(context: GitOperationContext = {}): Promise<Result<{ output: string }, PullError>> {
@@ -217,6 +248,10 @@ export class GitCheckout {
 
   async getChangedFiles(base: DiffTarget): Promise<GitChange[]> {
     return readChangedFiles(this.exec, base, (filePath) => this.toRelativePath(filePath));
+  }
+
+  getMergeBase(range: MergeBaseRange): Promise<string> {
+    return readMergeBase(this.exec, range);
   }
 
   // -- Content / history reads ----------------------------------------------------
@@ -285,23 +320,34 @@ export class GitCheckout {
   }
 
   private async getConflictedPaths(): Promise<PortableRelativePath[] | undefined> {
-    const { stdout } = await this.exec.exec(['diff', '--name-only', '--diff-filter=U']);
-    const paths = stdout
-      .trim()
-      .split('\n')
-      .filter(Boolean)
-      .map((filePath) => this.toRelativePath(filePath));
+    let stdout: string;
+    try {
+      ({ stdout } = await this.exec.exec(['diff', '--name-only', '-z', '--diff-filter=U']));
+    } catch {
+      return undefined;
+    }
+    if (!stdout || !stdout.endsWith('\0')) return undefined;
+    const paths: PortableRelativePath[] = [];
+    for (const filePath of stdout.slice(0, -1).split('\0')) {
+      if (!filePath) continue;
+      try {
+        paths.push(this.toRelativePath(filePath));
+      } catch {
+        // Advisory conflict list: skip unparseable entries rather than masking the pull error.
+      }
+    }
     return paths.length > 0 ? paths : undefined;
   }
 
   private async getIndexedPaths(paths: string[]): Promise<string[]> {
-    const { stdout } = await this.exec.exec(['ls-files', '-z', '--', ...paths]);
+    const { stdout } = await this.exec.exec([LITERAL_PATHSPECS, 'ls-files', '-z', '--', ...paths]);
     return [...new Set(stdout.split('\0').filter(Boolean))];
   }
 
   private async getHeadPaths(paths: string[]): Promise<string[]> {
     try {
       const { stdout } = await this.exec.exec([
+        LITERAL_PATHSPECS,
         'ls-tree',
         '-z',
         '--name-only',
@@ -327,4 +373,8 @@ export class GitCheckout {
   private toRelativePaths(paths: string[]): PortableRelativePath[] {
     return paths.map((filePath) => this.toRelativePath(filePath));
   }
+}
+
+function unknownRemote(remote: string): PushError {
+  return { type: 'no_remote', message: `"${remote}" is not a remote of this repository.` };
 }

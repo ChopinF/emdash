@@ -28,6 +28,20 @@ describe('prepareFields', () => {
     expect(result.self).toBe('[Circular]');
   });
 
+  it('handles an error that is its own cause or sits in a cause cycle', () => {
+    const self = new Error('self');
+    self.cause = self;
+    const a = new Error('a');
+    const b = new Error('b', { cause: a });
+    a.cause = { wrapped: b };
+
+    expect((prepareFields({ error: self }) as { error: { cause: unknown } }).error.cause).toBe(
+      '[Circular]'
+    );
+    const chain = prepareFields(a) as { cause: { wrapped: { cause: unknown } } };
+    expect(chain.cause.wrapped.cause).toBe('[Circular]');
+  });
+
   it('passes primitives through unchanged', () => {
     expect(prepareFields('hello')).toBe('hello');
     expect(prepareFields(42)).toBe(42);
@@ -39,6 +53,32 @@ describe('prepareFields', () => {
     const result = prepareFields([secret('x'), 'plain']) as unknown[];
     expect(result[0]).toBe(REDACTED);
     expect(result[1]).toBe('plain');
+  });
+
+  it('handles circular arrays without overflowing the call stack', () => {
+    const arr: unknown[] = ['a'];
+    arr.push(arr);
+    expect(prepareFields(arr)).toEqual(['a', '[Circular]']);
+  });
+
+  it('preserves shared non-circular references across sibling branches', () => {
+    const shared = { id: 'ws-1' };
+    const list = [1, 2];
+    expect(prepareFields({ first: shared, second: shared, a: list, b: list })).toEqual({
+      first: { id: 'ws-1' },
+      second: { id: 'ws-1' },
+      a: [1, 2],
+      b: [1, 2],
+    });
+  });
+
+  it('bounds expansion of deeply shared diamond graphs', () => {
+    let node: Record<string, unknown> = { leaf: 1 };
+    for (let i = 0; i < 20; i++) {
+      node = { left: node, right: node };
+    }
+    const serialized = JSON.stringify(prepareFields(node));
+    expect(serialized).toContain('[Truncated]');
   });
 });
 
